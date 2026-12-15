@@ -2,3 +2,4 @@ numpy
 scikit-learn
 opencv-python
 Pillow
+scikit-image  # H&E mode (calibrate_he)

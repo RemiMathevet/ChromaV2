@@ -1,0 +1,27 @@
+extractor,Cosine similarity (all),Top-10 accuracy (cross-scanner),Top-10 accuracy (cross-staining),"Top-10 accuracy (cross-scanner, cross-staining)",Leaderboard metric,Mean of 3 top-10 (preprint)
+h0_mini,0.801,0.865,0.318,0.183,0.542,0.4553
+h0_mini__chroma,0.812,0.897,0.334,0.226,0.567,0.4857
+h0_mini__macenko,0.755,0.736,0.221,0.106,0.455,0.3543
+h0_mini__vahadane,0.725,0.604,0.173,0.072,0.394,0.283
+h0_mini__reinhard,0.822,0.948,0.408,0.289,0.617,0.5483
+dinov2_vits,0.913,0.832,0.291,0.184,0.555,0.4357
+dinov2_vits__chroma,0.902,0.83,0.264,0.202,0.55,0.432
+dinov2_vits__macenko,0.899,0.786,0.265,0.165,0.529,0.4053
+dinov2_vits__vahadane,0.906,0.786,0.24,0.168,0.525,0.398
+dinov2_vits__reinhard,0.917,0.889,0.331,0.268,0.601,0.496
+student_chroma,0.736,0.65,0.269,0.144,0.45,0.3543
+student_chroma__chroma,0.721,0.677,0.251,0.129,0.444,0.3523
+student_chroma__macenko,0.644,0.46,0.152,0.057,0.328,0.223
+student_chroma__vahadane,0.643,0.465,0.121,0.049,0.32,0.2117
+student_chroma__reinhard,0.744,0.689,0.239,0.155,0.457,0.361
+student_control,0.73,0.448,0.212,0.085,0.369,0.2483
+student_control__chroma,0.739,0.604,0.128,0.067,0.384,0.2663
+student_control__macenko,0.655,0.406,0.098,0.036,0.299,0.18
+student_control__vahadane,0.645,0.439,0.088,0.03,0.301,0.1857
+student_control__reinhard,0.745,0.714,0.14,0.098,0.424,0.3173
+h_optimus_0,0.685,0.745,0.327,0.166,0.481,0.4127
+h_optimus_0__chroma,0.703,0.857,0.294,0.19,0.511,0.447
+h_optimus_0__macenko,0.64,0.58,0.196,0.082,0.374,0.286
+h_optimus_0__vahadane,0.61,0.55,0.14,0.061,0.34,0.2503
+h_optimus_0__reinhard,0.732,0.932,0.368,0.262,0.574,0.5207
+h0_mini [plismbench official top-k],0.801,0.865,0.318,0.183,0.542,0.4553

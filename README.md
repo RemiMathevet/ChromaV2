@@ -148,7 +148,33 @@ Built-in self-check:
 
 ```bash
 python chroma.py     # pure stains, out-of-cone K, thickness ratios, identity, rank-3 transfer
+python tests/test_hes_unchanged.py   # HES outputs bit-identical to 2.3; H&E mode checks
 ```
+
+## H&E mode (2.4)
+
+For two-stain slides. `calibrate_he` runs an NMF with two components anchored on Ruifrok's H and E;
+the third vector (`S` key, kept for API compatibility) is the residual direction H×E, not saffron.
+`transfer_linear` is the linear rank-3 transfer (gains bounded to [1/2, 2], no NNLS, no fade);
+`TorchTransfer` is the same equation batched on GPU, used as a training augmentation.
+
+```python
+cal = chroma.calibrate_he(thumb_rgb)                  # one slide (thumbnail or tile mosaic)
+target = chroma.he_target([cal_1, cal_2, ...])        # median target
+out = chroma.transfer_linear(patch_rgb, cal, target)  # uint8 → uint8
+
+tt = chroma.TorchTransfer(calibs)                     # training: x float [0,1] (B,3,H,W)
+x = tt.augment(x, slide_idx, p=0.5)                   # recolour half the batch towards random slides
+```
+
+The HES functions are untouched: their outputs are bit-identical to 2.3.
+
+## Benchmark: inference-time normalisation on PLISM
+
+[`benchmarks/plism/`](benchmarks/plism/) compares CHROMA (H&E mode), Macenko, Vahadane and Reinhard
+on the 91 PLISM slides (public data): colour dispersion of the same tile across slides and
+plismbench retrieval. Code, fitted parameters and results are there. Reinhard did best on
+both; CHROMA's distinctive parts (saffron, pigment residual) cannot be rewarded on H&E.
 
 ## Calibration format (JSON)
 
@@ -171,7 +197,7 @@ python chroma.py     # pure stains, out-of-cone K, thickness ratios, identity, r
 ## Dependencies
 
 `numpy`, `scikit-learn`, `opencv-python`, `Pillow` (see `requirements.txt`). No framework,
-no ORM, no GPU required.
+no ORM, no GPU required. H&E mode: `scikit-image` for `calibrate_he`, `torch` for `TorchTransfer` only.
 
 ## Authors
 

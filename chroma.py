@@ -21,6 +21,11 @@ API :
     src   = auto_calibrate([thumb_rgb_de_la_lame])    # calib source d'UNE lame
     norm  = CHROMA(calib)
     fn    = make_stain_fn(src, norm)                  # PIL->PIL, branché dans embed_multimag
+
+Mode H&E (2.4) :
+    cal   = calibrate_he(thumb_rgb)                   # 2 colorants + direction résiduelle
+    cible = he_target([cal, ...])                     # cible médiane
+    out   = transfer_linear(patch, cal, cible)        # numpy ; TorchTransfer = même équation sur GPU
 """
 import hashlib
 import json
@@ -28,7 +33,7 @@ from itertools import combinations, permutations
 
 import numpy as np
 
-__version__ = "2.3"
+__version__ = "2.4"
 
 # Transfert rang 3 : fondu vers le natif quand le capteur sature (OD max de 1,2 à 1,8 ;
 # au-delà la décomposition n'a plus de sens). Fondu et pas coupure : pas de bord net.
@@ -258,6 +263,128 @@ def auto_calibrate(thumbs, n_pixels_per=500_000, seed=0):
     }
     out["calib_id"] = calib_id(out)
     return out
+
+
+# ---------------------------------------------------------------------------
+#  H&E mode (2.4) — two-stain calibration and linear rank-3 transfer
+#  (preprint: GTEx calibrations, training transfer, PLISM inference benchmark).
+#  Additive: nothing above or below changes, HES outputs are bit-identical to 2.3
+#  (tests/test_hes_unchanged.py).
+# ---------------------------------------------------------------------------
+
+HE_H0 = np.array([0.650, 0.704, 0.286]) / np.linalg.norm([0.650, 0.704, 0.286])   # Ruifrok & Johnston
+HE_E0 = np.array([0.072, 0.990, 0.105]) / np.linalg.norm([0.072, 0.990, 0.105])
+
+
+def calibrate_he(rgb):
+    """Two-stain (H&E) calibration of ONE slide, from an RGB uint8 thumbnail or tile mosaic (H,W,3).
+
+    I0 = 95th percentile of the glass (bounded to 180-255), OD in log10, NMF with 2 components
+    anchored on Ruifrok's H and E. The third vector ("S" key, for API compatibility) is the
+    RESIDUAL direction H×E, not saffron: it makes the 3×3 matrix invertible and its mu is small.
+    stats.mu = median concentration on each stain's positive support (|c| for the residual).
+    Returns the calibration dict, or None if there is too little tissue (< 1,000 OD pixels).
+    Needs scikit-image (Otsu on the continuous saturation, as for the published calibrations)."""
+    from skimage.filters import threshold_otsu
+    from sklearn.decomposition import NMF
+    th = np.asarray(rgb, np.float64)
+    mx, mn = th.max(-1), th.min(-1)
+    sat = (mx - mn) / (mx + 1)
+    tis = (sat > threshold_otsu(sat)) & (mx > 40)
+    bg = ~tis & (mx > 180)
+    I0 = np.clip(np.percentile(th[bg], 95, axis=0), 180, 255) if bg.sum() > 100 else np.full(3, 255.0)
+    od = -np.log10(np.clip(th[tis], 1, None) / I0)
+    od = od[(od.sum(1) > 0.15) & (od.max(1) < 3)]
+    if len(od) < 1000:
+        return None
+    od = od[np.random.default_rng(0).choice(len(od), min(200_000, len(od)), replace=False)]
+    W0 = np.stack([HE_H0, HE_E0])
+    A0 = np.clip(od @ np.linalg.pinv(W0), 1e-4, None)
+    nmf = NMF(2, init="custom", max_iter=500, random_state=0).fit(od, W=A0, H=W0.copy())
+    V = nmf.components_ / np.linalg.norm(nmf.components_, axis=1, keepdims=True)
+    if V[0] @ HE_H0 < V[1] @ HE_H0:
+        V = V[::-1]
+    H, E = V
+    R = np.cross(H, E)
+    R /= np.linalg.norm(R)
+    c = od @ np.linalg.inv(np.stack([H, E, R]))
+    mu = [float(np.median(c[c[:, j] > 1e-4, j])) if (c[:, j] > 1e-4).sum() > 16 else 1e-3 for j in range(2)]
+    mu.append(max(float(np.median(np.abs(c[:, 2]))), 1e-3))
+    out = {"method": "HE_NMF2_residual", "chroma_version": __version__, "I0": I0.tolist(),
+           "stain_vectors": {"H": H.tolist(), "E": E.tolist(), "S": R.tolist()},
+           "stats": {"mu": mu}, "cos_canonical": [float(H @ HE_H0), float(E @ HE_E0)],
+           "nmf_error": float(nmf.reconstruction_err_)}
+    out["calib_id"] = calib_id(out)
+    return out
+
+
+def he_target(calibs):
+    """Median H&E target from per-slide `calibrate_he` outputs: median H and E renormalised,
+    residual recomputed as H×E, median I0 and mu (the preprint's GTEx target, 1,967 slides)."""
+    H, E = (np.median([c["stain_vectors"][k] for c in calibs], 0) for k in "HE")
+    H, E = H / np.linalg.norm(H), E / np.linalg.norm(E)
+    R = np.cross(H, E)
+    R /= np.linalg.norm(R)
+    out = {"method": "HE_median", "chroma_version": __version__,
+           "I0": np.median([c["I0"] for c in calibs], 0).tolist(),
+           "stain_vectors": {"H": H.tolist(), "E": E.tolist(), "S": R.tolist()},
+           "stats": {"mu": np.median([c["stats"]["mu"] for c in calibs], 0).tolist()},
+           "n_slides": len(calibs)}
+    out["calib_id"] = calib_id(out)
+    return out
+
+
+def transfer_linear(rgb, src, tgt, g_max=2.0):
+    """RGB uint8 patch → RGB uint8 recoloured from calibration `src` to `tgt` (H&E or HES).
+
+    Linear rank-3 transfer, the equation of the training augmentation (`TorchTransfer`):
+    c = OD·W_src⁻¹, OD' = (c·g)·W_tgt, g = mu_tgt/mu_src bounded to [1/g_max, g_max].
+    Natural-log OD with +1 offsets; no NNLS, no saturation fade (see CHROMA.transfer)."""
+    Ws, Wt = (np.array([c["stain_vectors"][k] for k in "HES"]) for c in (src, tgt))
+    I0s, I0t = np.array(src["I0"]), np.array(tgt["I0"])
+    g = np.clip(np.array(tgt["stats"]["mu"]) / np.maximum(src["stats"]["mu"], 1e-3), 1 / g_max, g_max)
+    od = -np.log((np.asarray(rgb, np.float64) + 1) / (I0s + 1))
+    od2 = (od @ np.linalg.inv(Ws) * g) @ Wt
+    return np.clip((I0t + 1) * np.exp(-od2) - 1, 0, 255).astype(np.uint8)
+
+
+class TorchTransfer:
+    """`transfer_linear` on GPU, batched: the CHROMA arm of the preprint's distillation.
+
+        tt = TorchTransfer([calib_slide_0, calib_slide_1, ...])
+        x = tt.augment(x, src)          # x float [0,1] (B,3,H,W), src (B,) slide indices
+        x = tt(x, src, tgt)             # explicit targets (B,)
+    """
+
+    def __init__(self, calibs, device="cuda"):
+        import torch
+        f = lambda v: torch.tensor(v, dtype=torch.float32, device=device)
+        self.W = f([[c["stain_vectors"][k] for k in "HES"] for c in calibs])    # (n, 3 stains, 3 RGB)
+        self.Wi = torch.linalg.inv(self.W)
+        self.mu = f([c["stats"]["mu"] for c in calibs]).clamp(min=1e-3)
+        self.I0 = f([c["I0"] for c in calibs])
+        self.n = len(calibs)
+
+    def __call__(self, x, src, tgt, g_max=2.0):
+        import torch
+        xi = x.permute(0, 2, 3, 1) * 255                                        # (B,H,W,3)
+        od = -torch.log((xi + 1) / (self.I0[src][:, None, None] + 1))
+        c = od @ self.Wi[src][:, None]
+        g = (self.mu[tgt] / self.mu[src]).clamp(1 / g_max, g_max)
+        od2 = (c * g[:, None, None]) @ self.W[tgt][:, None]
+        xo = ((self.I0[tgt][:, None, None] + 1) * torch.exp(-od2) - 1) / 255
+        return xo.clamp(0, 1).permute(0, 3, 1, 2)
+
+    def augment(self, x, src, p=0.5, g_max=2.0):
+        """Recolour a fraction p of the batch towards slides drawn at random (training: p = 0.5)."""
+        import torch
+        m = torch.rand(x.shape[0], device=x.device) < p
+        if not m.any():
+            return x
+        t = torch.randint(self.n, (int(m.sum()),), device=x.device)
+        x = x.clone()
+        x[m] = self(x[m], src[m], t, g_max)
+        return x
 
 
 # ---------------------------------------------------------------------------

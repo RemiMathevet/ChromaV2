@@ -149,7 +149,24 @@ Self-check intégré :
 
 ```bash
 python chroma.py     # colorants purs, K hors-cône, ratios d'épaisseur, identité, transfert rang 3
+python tests/test_hes_unchanged.py   # sorties HES identiques au bit près à la 2.3 ; mode H&E
 ```
+
+## Mode H&E (2.4)
+
+Pour les lames à deux colorants. `calibrate_he` fait une NMF à 2 composantes ancrée sur H et E de
+Ruifrok ; le 3e vecteur (clé `S`, gardée pour la compatibilité) est la direction résiduelle H×E,
+pas du safran. `transfer_linear` est le transfert linéaire de rang 3 (gains bornés à [1/2, 2], sans
+NNLS ni fondu) ; `TorchTransfer`, la même équation par lots sur GPU, sert d'augmentation à
+l'entraînement. Exemple : voir le README anglais. Les fonctions HES ne changent pas : leurs sorties
+sont identiques au bit près à la 2.3.
+
+## Banc : normalisation à l'inférence sur PLISM
+
+[`benchmarks/plism/`](benchmarks/plism/) compare CHROMA (mode H&E), Macenko, Vahadane et Reinhard sur
+les 91 lames PLISM (données publiques) : dispersion de couleur de la même tuile entre lames et
+recherche plismbench. Code, paramètres ajustés et résultats y sont. Reinhard fait le mieux sur les
+deux ; ce qui distingue CHROMA (safran, résidu des pigments) ne peut pas être récompensé en H&E.
 
 ## Format de calibration (JSON)
 
@@ -172,7 +189,7 @@ python chroma.py     # colorants purs, K hors-cône, ratios d'épaisseur, identi
 ## Dépendances
 
 `numpy`, `scikit-learn`, `opencv-python`, `Pillow` (voir `requirements.txt`). Pas de framework,
-pas d'ORM, pas de GPU requis.
+pas d'ORM, pas de GPU requis. Mode H&E : `scikit-image` pour `calibrate_he`, `torch` pour `TorchTransfer` seulement.
 
 ## Auteurs
 
