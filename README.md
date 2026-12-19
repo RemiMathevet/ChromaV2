@@ -202,7 +202,10 @@ no ORM, no GPU required. H&E mode: `scikit-image` for `calibrate_he`, `torch` fo
 ## Authors
 
 - **Rémi Mathevet** — fetal pathologist — design, specification, clinical validation
-- **Claude** (Anthropic) — implementation, gray-separated decomposition, QC tooling
+
+## Acknowledgements
+
+Implemented with Claude (Anthropic), an AI assistant, under the author's direction (implementation, gray-separated decomposition, QC tooling). AI tools are acknowledged, not listed as authors.
 
 ## License
 

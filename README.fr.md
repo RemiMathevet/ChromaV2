@@ -194,7 +194,10 @@ pas d'ORM, pas de GPU requis. Mode H&E : `scikit-image` pour `calibrate_he`, `to
 ## Auteurs
 
 - **Rémi Mathevet** — fœtopathologiste — conception, spécification, validation clinique
-- **Claude** (Anthropic) — implémentation, décomposition gris-séparée, outillage QC
+
+## Remerciements
+
+Implémenté avec Claude (Anthropic), assistant d'IA, sous la direction de l'auteur (implémentation, décomposition gris-séparée, outillage QC). Les outils d'IA sont remerciés, pas listés comme auteurs.
 
 ## Licence
 
