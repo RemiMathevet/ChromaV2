@@ -8,13 +8,6 @@ Normaliseur colorimétrique pour lames **HES** (Hématoxyline–Éosine–Safran
 travaille en **densité optique** et sépare la brightness de la chromaticité
 **avant** décomposition. Un seul fichier, `numpy` + `scikit-learn`, sans deep learning.
 
-![Comparatif natif / CHROMA V2 / Macenko en x20](assets/comparison_natif_chroma_macenko_x20.png)
-
-*Patchs x20 de placenta. Colonne de gauche : image native (variabilité de coloration inter-lame).
-Milieu : CHROMA V2. Droite : Macenko. CHROMA harmonise la couleur en restant proche
-de l'image native (distance cosinus DINOv2 ≈ 0.02–0.03 vs natif, contre ≈ 0.05–0.09 pour
-Macenko sur les mêmes patchs) et préserve les pigments et les érythrocytes que Macenko efface.*
-
 ## Pourquoi
 
 La coloration HES varie d'une lame à l'autre (réactifs, âge du bain, scanner). Cette

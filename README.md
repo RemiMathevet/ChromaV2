@@ -8,13 +8,6 @@ A stain normalizer for **HES** slides (Hematoxylin–Eosin–Saffron) that works
 **optical density** and separates brightness from chromaticity **before** decomposition.
 Single file, `numpy` + `scikit-learn`, no deep learning.
 
-![Native / CHROMA V2 / Macenko comparison at x20](assets/comparison_natif_chroma_macenko_x20.png)
-
-*Placenta patches at x20. Left column: native image (inter-slide staining variability).
-Middle: CHROMA V2. Right: Macenko. CHROMA harmonizes color while staying close to the
-native image (DINOv2 cosine distance ≈ 0.02–0.03 vs native, against ≈ 0.05–0.09 for Macenko
-on the same patches) and preserves the pigments and red blood cells that Macenko erases.*
-
 ## Why
 
 HES staining varies from slide to slide (reagents, bath age, scanner). This color drift
