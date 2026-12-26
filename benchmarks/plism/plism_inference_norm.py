@@ -304,7 +304,8 @@ def colour_dispersion():
         res[m] = {"median": float(np.median(per_slide)), "HR_mean": float(np.mean(per_slide[hr])),
                   "worst": float(per_slide.max())}
         print(f"  {m:10s} median {res[m]['median']:5.2f}   HR {res[m]['HR_mean']:5.2f}   worst {res[m]['worst']:5.2f}")
-    json.dump(res, open(ROOT / "norm" / "dispersion.json", "w"), indent=1)
+    with open(ROOT / "norm" / "dispersion.json", "w") as f:
+        json.dump(res, f, indent=1)
 
 
 # ── plismbench evaluation (GPU) ──────────────────────────────────────────────────────────────────────────────────

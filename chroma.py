@@ -50,6 +50,29 @@ GRAY = np.ones(3) / np.sqrt(3.0)
 LAM_NORM = 0.01
 
 
+def _validate_rgb(img, *, require_uint8=False):
+    arr = np.asarray(img)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"Expected RGB image with shape (H, W, 3), got shape {arr.shape}")
+    if require_uint8 and arr.dtype != np.uint8:
+        raise ValueError(f"Expected uint8 RGB image, got dtype {arr.dtype}")
+    return arr
+
+
+def _validate_I0(I0):
+    arr = np.asarray(I0, float)
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)) or not np.all(arr > 0):
+        raise ValueError(f"I0 must be a finite 3-element vector with values > 0, got {I0!r}")
+    return arr
+
+
+def _validate_S(S):
+    arr = np.asarray(S, float)
+    if arr.shape != (3, 3) or not np.all(np.isfinite(arr)):
+        raise ValueError(f"Stain matrix S must be a finite (3, 3) array, got shape {arr.shape}")
+    return arr
+
+
 def _gray_removed(S):
     """Matrice de stain (colonnes H/E/S) projetée hors de l'axe gris : S⊥ = S − ĝ(ĝᵀS).
     Chaque colonne devient purement chromatique (somme des composantes = 0)."""
@@ -133,11 +156,27 @@ def site_target(calibs, site=None):
     vecteurs H/E/S médians renormalisés, I0 et stats médians. Pas de lecture de lame.
     Préférée à une NMF sur un petit pool : la cible v2 (10 lames) avait un H tiré vers le
     rouge → noyaux bleu-vert après transfert (5,5 % de patchs vs 0,2 % avec la médiane)."""
+    calibs = list(calibs)
+    if not calibs:
+        raise ValueError("calibs must not be empty")
+    if any(c is None for c in calibs):
+        raise ValueError("calibs contains None entries")
+    if any("stats_full" not in c for c in calibs):
+        raise ValueError("site_target requires `stats_full` in every calibration (chroma >= 2.3)")
     sv = {}
     for k in ("H", "E", "S"):
-        v = np.median([np.asarray(c["stain_vectors"][k], float) / np.linalg.norm(c["stain_vectors"][k])
-                       for c in calibs], axis=0)
-        sv[k] = (v / np.linalg.norm(v)).tolist()
+        vecs = []
+        for c in calibs:
+            vk = np.asarray(c["stain_vectors"][k], float)
+            nk = np.linalg.norm(vk)
+            if not np.isfinite(nk) or nk <= 0:
+                raise ValueError(f"stain vector {k!r} has zero or non-finite norm")
+            vecs.append(vk / nk)
+        v = np.median(vecs, axis=0)
+        nv = np.linalg.norm(v)
+        if not np.isfinite(nv) or nv <= 0:
+            raise ValueError(f"median stain vector {k!r} has zero or non-finite norm")
+        sv[k] = (v / nv).tolist()
     med = lambda f: np.median([f(c) for c in calibs], axis=0).tolist()
     st = {k: med(lambda c, k=k: c["stats"][k]) for k in calibs[0]["stats"]}
     out = {"method": "site_median", "chroma_version": __version__,
@@ -154,7 +193,9 @@ def site_target(calibs, site=None):
 def calib_id(calib: dict) -> str:
     """Empreinte courte (8 hex) de la matrice de calib — identifie sa version."""
     sv = calib["stain_vectors"]
-    key = json.dumps([calib["I0"], sv["H"], sv["E"], sv["S"]], sort_keys=True)
+    to_list = lambda v: v.tolist() if isinstance(v, np.ndarray) else v
+    key = json.dumps([to_list(calib["I0"]), to_list(sv["H"]), to_list(sv["E"]), to_list(sv["S"])],
+                     sort_keys=True)
     return hashlib.sha1(key.encode()).hexdigest()[:8]
 
 
@@ -176,13 +217,20 @@ def auto_calibrate(thumbs, n_pixels_per=500_000, seed=0):
     Retourne dict {I0, stain_vectors{H,E,S}, stats{mu,sigma}, meta}. `thumbs` = liste de
     ndarray (H,W,3) uint8 déjà chargés (découplé de l'I/O lame).
     """
+    thumbs = [_validate_rgb(t, require_uint8=True) for t in thumbs]
+    if not thumbs:
+        raise ValueError("auto_calibrate requires at least one RGB uint8 thumbnail")
+    if any(t.size == 0 for t in thumbs):
+        raise ValueError("auto_calibrate received an empty thumbnail")
+    if n_pixels_per <= 0:
+        raise ValueError(f"n_pixels_per must be > 0, got {n_pixels_per}")
     rng = np.random.default_rng(seed)
 
     # --- I0 = verre (fond clair) : non-tissu ET brillant. Le >180 écarte le padding
     # noir des vignettes OMNISSIAH (tuiles manquantes = zéros), sinon I0 s'effondre. ---
+    masks = [_otsu_tissue(t) for t in thumbs]
     bg = []
-    for t in thumbs:
-        m = _otsu_tissue(t)
+    for t, m in zip(thumbs, masks):
         b = t[(~m) & (t.max(2) > 180)]
         if len(b):
             bg.append(b.astype(np.float64))
@@ -196,8 +244,7 @@ def auto_calibrate(thumbs, n_pixels_per=500_000, seed=0):
     # Sat = ‖od − T·ĝ‖ = intensité chromatique (perpendiculaire au gris). Spec CHROMA.
     gray_axis = np.ones(3) / np.sqrt(3.0)
     pool, bright, sat = [], [], []
-    for t in thumbs:
-        m = _otsu_tissue(t)
+    for t, m in zip(thumbs, masks):
         px = t[m].astype(np.float64)
         if len(px) > n_pixels_per:
             px = px[rng.choice(len(px), n_pixels_per, replace=False)]
@@ -208,7 +255,11 @@ def auto_calibrate(thumbs, n_pixels_per=500_000, seed=0):
         od = od[np.linalg.norm(od, axis=1) > 0.15]     # vire les quasi-blancs
         if len(od):
             pool.append(od)
+    if not pool:
+        raise ValueError("auto_calibrate: aucun pixel tissulaire exploitable (‖OD‖ > 0.15)")
     pool = np.concatenate(pool)
+    if len(pool) < 3:
+        raise ValueError(f"auto_calibrate: trop peu de pixels tissulaires ({len(pool)} < 3)")
     bright, sat = np.concatenate(bright), np.concatenate(sat)
 
     # --- NMF ANCRÉE sur base HES canonique. Sans seed, la NMF est non identifiable
@@ -229,6 +280,9 @@ def auto_calibrate(thumbs, n_pixels_per=500_000, seed=0):
     # → ×18 mesuré) et normalisée par la taille du pool, sinon deux lames de pool
     # différent ne sont pas comparables (Frobenius ∝ √N).
     best_err = float(np.linalg.norm(X - best_W @ best_H) / np.sqrt(X.size))
+    norms = np.linalg.norm(best_H, axis=1)
+    if not np.all(np.isfinite(best_H)) or np.any(norms <= 0):
+        raise ValueError("auto_calibrate: composante NMF dégénérée (norme nulle)")
     vecs = np.array([v / np.linalg.norm(v) for v in best_H])   # 3 vecteurs unitaires
 
     # --- assignation H/E/S : permutation qui maximise le cosinus à la base canonique H0.
@@ -285,11 +339,19 @@ def calibrate_he(rgb):
     stats.mu = median concentration on each stain's positive support (|c| for the residual).
     Returns the calibration dict, or None if there is too little tissue (< 1,000 OD pixels).
     Needs scikit-image (Otsu on the continuous saturation, as for the published calibrations)."""
+    th = np.asarray(rgb, np.float64)
+    if th.ndim != 3 or th.shape[2] != 3:
+        raise ValueError(f"Expected RGB image with shape (H, W, 3), got shape {th.shape}")
+    if th.size == 0:
+        return None
+    mx, mn = th.max(-1), th.min(-1)
+    if mn.min() < 0:
+        raise ValueError("RGB values must be non-negative")
+    sat = (mx - mn) / (mx + 1)
+    if sat.max() == sat.min():
+        return None
     from skimage.filters import threshold_otsu
     from sklearn.decomposition import NMF
-    th = np.asarray(rgb, np.float64)
-    mx, mn = th.max(-1), th.min(-1)
-    sat = (mx - mn) / (mx + 1)
     tis = (sat > threshold_otsu(sat)) & (mx > 40)
     bg = ~tis & (mx > 180)
     I0 = np.clip(np.percentile(th[bg], 95, axis=0), 180, 255) if bg.sum() > 100 else np.full(3, 255.0)
@@ -298,15 +360,22 @@ def calibrate_he(rgb):
     if len(od) < 1000:
         return None
     od = od[np.random.default_rng(0).choice(len(od), min(200_000, len(od)), replace=False)]
+    od_nmf = np.clip(od, 0.0, None)
     W0 = np.stack([HE_H0, HE_E0])
-    A0 = np.clip(od @ np.linalg.pinv(W0), 1e-4, None)
-    nmf = NMF(2, init="custom", max_iter=500, random_state=0).fit(od, W=A0, H=W0.copy())
-    V = nmf.components_ / np.linalg.norm(nmf.components_, axis=1, keepdims=True)
+    A0 = np.clip(od_nmf @ np.linalg.pinv(W0), 1e-4, None)
+    nmf = NMF(2, init="custom", max_iter=500, random_state=0).fit(od_nmf, W=A0, H=W0.copy())
+    norms = np.linalg.norm(nmf.components_, axis=1, keepdims=True)
+    if not np.all(np.isfinite(nmf.components_)) or np.any(norms <= 0):
+        return None
+    V = nmf.components_ / norms
     if V[0] @ HE_H0 < V[1] @ HE_H0:
         V = V[::-1]
     H, E = V
     R = np.cross(H, E)
-    R /= np.linalg.norm(R)
+    r_norm = np.linalg.norm(R)
+    if not np.isfinite(r_norm) or r_norm < 1e-12:
+        return None
+    R /= r_norm
     c = od @ np.linalg.inv(np.stack([H, E, R]))
     mu = [float(np.median(c[c[:, j] > 1e-4, j])) if (c[:, j] > 1e-4).sum() > 16 else 1e-3 for j in range(2)]
     mu.append(max(float(np.median(np.abs(c[:, 2]))), 1e-3))
@@ -321,10 +390,21 @@ def calibrate_he(rgb):
 def he_target(calibs):
     """Median H&E target from per-slide `calibrate_he` outputs: median H and E renormalised,
     residual recomputed as H×E, median I0 and mu (the preprint's GTEx target, 1,967 slides)."""
+    calibs = list(calibs)
+    if not calibs:
+        raise ValueError("calibs must not be empty")
+    if any(c is None for c in calibs):
+        raise ValueError("calibs contains None entries")
     H, E = (np.median([c["stain_vectors"][k] for c in calibs], 0) for k in "HE")
-    H, E = H / np.linalg.norm(H), E / np.linalg.norm(E)
+    nh, ne = np.linalg.norm(H), np.linalg.norm(E)
+    if not (np.isfinite(nh) and nh > 0 and np.isfinite(ne) and ne > 0):
+        raise ValueError("median H or E stain vector has zero or non-finite norm")
+    H, E = H / nh, E / ne
     R = np.cross(H, E)
-    R /= np.linalg.norm(R)
+    nr = np.linalg.norm(R)
+    if not np.isfinite(nr) or nr < 1e-12:
+        raise ValueError("median H and E stain vectors are collinear")
+    R /= nr
     out = {"method": "HE_median", "chroma_version": __version__,
            "I0": np.median([c["I0"] for c in calibs], 0).tolist(),
            "stain_vectors": {"H": H.tolist(), "E": E.tolist(), "S": R.tolist()},
@@ -340,12 +420,18 @@ def transfer_linear(rgb, src, tgt, g_max=2.0):
     Linear rank-3 transfer, the equation of the training augmentation (`TorchTransfer`):
     c = OD·W_src⁻¹, OD' = (c·g)·W_tgt, g = mu_tgt/mu_src bounded to [1/g_max, g_max].
     Natural-log OD with +1 offsets; no NNLS, no saturation fade (see CHROMA.transfer)."""
-    Ws, Wt = (np.array([c["stain_vectors"][k] for k in "HES"]) for c in (src, tgt))
-    I0s, I0t = np.array(src["I0"]), np.array(tgt["I0"])
-    g = np.clip(np.array(tgt["stats"]["mu"]) / np.maximum(src["stats"]["mu"], 1e-3), 1 / g_max, g_max)
-    od = -np.log((np.asarray(rgb, np.float64) + 1) / (I0s + 1))
+    if not np.isfinite(g_max) or g_max < 1.0:
+        raise ValueError(f"g_max must be finite and >= 1.0, got {g_max!r}")
+    arr = np.asarray(rgb, np.float64)
+    if arr.ndim < 1 or arr.shape[-1] != 3:
+        raise ValueError(f"Expected RGB array with last dimension 3, got shape {arr.shape}")
+    Ws, Wt = (np.array([c["stain_vectors"][k] for k in "HES"], dtype=np.float64) for c in (src, tgt))
+    I0s, I0t = _validate_I0(src["I0"]), _validate_I0(tgt["I0"])
+    g = np.clip(np.array(tgt["stats"]["mu"], dtype=np.float64)
+                / np.maximum(src["stats"]["mu"], 1e-3), 1 / g_max, g_max)
+    od = -np.log((np.maximum(arr, 0.0) + 1) / (I0s + 1))
     od2 = (od @ np.linalg.inv(Ws) * g) @ Wt
-    return np.clip((I0t + 1) * np.exp(-od2) - 1, 0, 255).astype(np.uint8)
+    return np.clip((I0t + 1) * np.exp(np.clip(-od2, -700.0, 700.0)) - 1, 0, 255).astype(np.uint8)
 
 
 class TorchTransfer:
@@ -357,6 +443,11 @@ class TorchTransfer:
     """
 
     def __init__(self, calibs, device="cuda"):
+        calibs = list(calibs)
+        if not calibs:
+            raise ValueError("calibs must not be empty")
+        if any(c is None for c in calibs):
+            raise ValueError("calibs contains None entries")
         import torch
         f = lambda v: torch.tensor(v, dtype=torch.float32, device=device)
         self.W = f([[c["stain_vectors"][k] for k in "HES"] for c in calibs])    # (n, 3 stains, 3 RGB)
@@ -366,6 +457,8 @@ class TorchTransfer:
         self.n = len(calibs)
 
     def __call__(self, x, src, tgt, g_max=2.0):
+        if not np.isfinite(g_max) or g_max < 1.0:
+            raise ValueError(f"g_max must be finite and >= 1.0, got {g_max!r}")
         import torch
         xi = x.permute(0, 2, 3, 1) * 255                                        # (B,H,W,3)
         od = -torch.log((xi + 1) / (self.I0[src][:, None, None] + 1))
@@ -377,6 +470,8 @@ class TorchTransfer:
 
     def augment(self, x, src, p=0.5, g_max=2.0):
         """Recolour a fraction p of the batch towards slides drawn at random (training: p = 0.5)."""
+        if not (0.0 <= p <= 1.0):
+            raise ValueError(f"p must be in [0, 1], got {p!r}")
         import torch
         m = torch.rand(x.shape[0], device=x.device) < p
         if not m.any():
@@ -427,13 +522,15 @@ def _channels_from_od(od, S):
 
 class CHROMA:
     def __init__(self, target_calib: dict, z_clip: float = 6.0):
+        if not np.isfinite(z_clip) or z_clip < 1.0:
+            raise ValueError(f"z_clip must be finite and >= 1.0, got {z_clip!r}")
         sv = target_calib["stain_vectors"]
         st = target_calib["stats"]
-        self.I0_target = np.asarray(target_calib["I0"], float)
-        self.S_target = np.column_stack([np.asarray(sv[k], float) for k in ("H", "E", "S")])
+        self.I0_target = _validate_I0(target_calib["I0"])
+        self.S_target = _validate_S(np.column_stack([np.asarray(sv[k], float) for k in ("H", "E", "S")]))
         self.S_target_chroma = _gray_removed(self.S_target)
         self.mu_target = np.asarray(st["mu"], float)
-        self.sigma_target = np.asarray(st["sigma"], float)
+        self.sigma_target = np.asarray(st.get("sigma", [1.0, 1.0, 1.0]), float)
         self.z_clip = float(z_clip)     # borne le z-score src→cible (stats robustes)
         # stats brightness/saturation (optionnelles : absentes des calibs v1)
         self.bmu = st.get("brightness_mu")
@@ -444,7 +541,8 @@ class CHROMA:
 
     @staticmethod
     def _od(img, I0):
-        return -np.log10(np.clip(img.astype(np.float64), 1.0, None) / I0)
+        I0 = _validate_I0(I0)
+        return -np.log10(np.clip(np.asarray(img, dtype=np.float64), 1.0, None) / I0)
 
     def decompose(self, img, I0=None):
         """img (H,W,3) uint8 → dict des canaux (H,E,S,K,T,Sat + ratios + od), maps 2D.
@@ -452,7 +550,8 @@ class CHROMA:
         Rang 3 plein (gris NON retiré) : concentrations identifiables et K = vrai résidu
         hors-cône. T et Sat restent fournis comme covariables descriptives, plus comme
         quelque chose qu'on soustrait avant."""
-        I0 = self.I0_target if I0 is None else np.asarray(I0, float)
+        img = _validate_rgb(img)
+        I0 = self.I0_target if I0 is None else _validate_I0(I0)
         h, w = img.shape[:2]
         od = self._od(img, I0).reshape(-1, 3)
         c, K = _channels_rank3(od, self.S_target)
@@ -488,6 +587,10 @@ class CHROMA:
         très en-dessous de la médiane de leur lame (éosine effacée sur les membranes
         méconium d'une lame éosine-riche) → destruction de signal. Le ratio préserve les
         canaux faibles. sigma_source ignoré (gardé dans la signature pour les appelants)."""
+        img = _validate_rgb(img)
+        S_source = _validate_S(S_source)
+        if gains is not None and len(gains) != 4:
+            raise ValueError(f"gains must have 4 elements (gH, gE, gS, gK), got {len(gains)}")
         h, w = img.shape[:2]
         od = self._od(img, I0_source).reshape(-1, 3)
         T, _, c_pos, K = _channels_from_od(od, S_source)
@@ -498,14 +601,19 @@ class CHROMA:
                          where=np.asarray(mu_source, float) > 1e-6)
         gain = np.clip(gain, 1.0 / self.z_clip, self.z_clip)
         c_norm = c_pos * gain
-        if brightness_source is not None and self.bmu is not None:
+        if brightness_source is not None and self.bmu is not None and self.bsig is not None:
             bmu_s, bsig_s = brightness_source
-            T = (T - bmu_s) / bsig_s * self.bsig + self.bmu
+            if bsig_s < 0:
+                raise ValueError(f"brightness_source sigma must be >= 0, got {bsig_s!r}")
+            if bsig_s > 0:
+                T = (T - bmu_s) / bsig_s * self.bsig + self.bmu
+            else:
+                T = (T - bmu_s) + self.bmu
         if gains is not None:
             c_norm = c_norm * np.asarray(gains[:3], float)
             K = K * float(gains[3])
         od_norm = T[:, None] * GRAY + c_norm @ self.S_target_chroma.T + K
-        rgb = self.I0_target * (10.0 ** (-od_norm.reshape(h, w, 3)))
+        rgb = self.I0_target * (10.0 ** np.clip(-od_norm.reshape(h, w, 3), -300.0, 300.0))
         return np.clip(rgb, 0, 255).astype(np.uint8)
 
     def transfer(self, img, I0_source, S_source, mu_full_source, gains=None):
@@ -520,6 +628,10 @@ class CHROMA:
         gains = (gH,gE,gS,gK) comme normalize (défaut 1)."""
         if self.mu_full_target is None:
             raise ValueError("cible sans stats_full : recalibrer en ≥ 2.3 ou utiliser site_target")
+        img = _validate_rgb(img)
+        S_source = _validate_S(S_source)
+        if gains is not None and len(gains) != 4:
+            raise ValueError(f"gains must have 4 elements (gH, gE, gS, gK), got {len(gains)}")
         h, w = img.shape[:2]
         od = self._od(img, I0_source).reshape(-1, 3)
         c, K = _channels_rank3(od, S_source)
@@ -533,7 +645,7 @@ class CHROMA:
         lo, hi = FADE_OD
         wt = np.clip((hi - od.max(1)) / (hi - lo), 0.0, 1.0)[:, None]   # 1 = transféré
         od2 = wt * od2 + (1.0 - wt) * od
-        rgb = self.I0_target * (10.0 ** (-od2.reshape(h, w, 3)))
+        rgb = self.I0_target * (10.0 ** np.clip(-od2.reshape(h, w, 3), -300.0, 300.0))
         return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)   # rint : natif rendu au bit près
 
 
@@ -547,10 +659,13 @@ def apply_calib(rgb_uint8, source_calib: dict, norm: CHROMA, gains=None, rank3=F
     I0_s = np.asarray(source_calib["I0"], float)
     S_s = np.column_stack([np.asarray(sv[k], float) for k in ("H", "E", "S")])
     if rank3:
+        if "stats_full" not in source_calib:
+            raise ValueError("source sans stats_full : recalibrer en ≥ 2.3")
         return norm.transfer(rgb_uint8, I0_s, S_s, source_calib["stats_full"]["mu"], gains=gains)
     mu_s = np.asarray(st["mu"], float)
-    sig_s = np.asarray(st["sigma"], float)
-    bright_s = (st["brightness_mu"], st["brightness_sigma"]) if "brightness_mu" in st else None
+    sig_s = np.asarray(st.get("sigma", [1.0, 1.0, 1.0]), float)
+    bright_s = ((st["brightness_mu"], st["brightness_sigma"])
+                if ("brightness_mu" in st and "brightness_sigma" in st) else None)
     return norm.normalize(rgb_uint8, I0_s, S_s, mu_s, sig_s, brightness_source=bright_s,
                           gains=gains)
 
