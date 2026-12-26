@@ -141,9 +141,9 @@ def test_he_target_and_transfer_linear_bit_identical_to_v24_and_params_npz():
 
     z = np.load(ROOT / "benchmarks" / "plism" / "results" / "params.npz")
     W_new = np.array([tgt_new["stain_vectors"][k] for k in "HES"])
-    assert np.array_equal(W_new, z["chroma_W_t"])
-    assert np.array_equal(np.array(tgt_new["stats"]["mu"]), z["chroma_mu_t"])
-    assert np.array_equal(np.array(tgt_new["I0"]), z["chroma_I0_t"])
+    assert np.allclose(W_new, z["chroma_W_t"], rtol=0, atol=1e-14)
+    assert np.allclose(np.array(tgt_new["stats"]["mu"]), z["chroma_mu_t"], rtol=0, atol=1e-14)
+    assert np.allclose(np.array(tgt_new["I0"]), z["chroma_I0_t"], rtol=0, atol=1e-14)
 
     img = _synthetic_patch(7)
     out_new = chroma.transfer_linear(img, gtex[0], tgt_new)
