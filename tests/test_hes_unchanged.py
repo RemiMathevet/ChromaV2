@@ -25,9 +25,19 @@ def load(path, name):
 def reference(ref=REF):
     src = subprocess.run(["git", "-C", str(ROOT), "show", f"{ref}:chroma.py"],
                          capture_output=True, text=True, check=True).stdout
-    f = Path(tempfile.mkdtemp()) / "chroma_ref.py"
-    f.write_text(src)
-    return load(f, "chroma_ref")
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "chroma_ref.py"
+        f.write_text(src)
+        return load(f, "chroma_ref")
+
+
+def _require(*modules):
+    for mod in modules:
+        if "pytest" in sys.modules:
+            import pytest
+            pytest.importorskip(mod)
+        else:
+            __import__(mod)
 
 
 def thumbs(seed, he=False):
@@ -69,10 +79,12 @@ def hes_outputs(m):
 
 
 def test_hes_unchanged(ref=REF):
+    _require("cv2", "sklearn")
     same(hes_outputs(load(ROOT / "chroma.py", "chroma_new")), hes_outputs(reference(ref)))
 
 
 def test_he_mode():
+    _require("skimage", "sklearn")
     m = load(ROOT / "chroma.py", "chroma_new")
     img = thumbs(0, he=True)[0]
     cal = m.calibrate_he(img)
